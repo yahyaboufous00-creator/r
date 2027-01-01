@@ -1,6 +1,6 @@
 // ==JiruHubExtension==
 // @name         Akwam AR
-// @version      v2.0.0
+// @version      v2.1.0
 // @author       OpenWork
 // @lang         ar
 // @license      MIT
@@ -113,7 +113,7 @@ export default class extends Extension {
   _cards(html) {
     const out = [];
     const seen = {};
-    const re = /<a href=["'](https?:\/\/[^"']*\/(?:akdrama|akfilm)-[^"']+)["'][^>]*class=["'][^"']*br-card-link[^"']*["'][\s\S]*?<\/a>/gi;
+    const re = /<a href=["'](https?:\/\/[^"']*\/(?:akdrama-|akfilm-|series\/)[^"']+)["'][^>]*class=["'][^"']*br-card-link[^"']*["'][\s\S]*?<\/a>/gi;
     let m;
     while ((m = re.exec(html)) !== null) {
       const url = this._abs(m[1]);
@@ -145,7 +145,7 @@ export default class extends Extension {
     }
     // Fallback: any akdrama/akfilm anchor (markup drift)
     if (out.length === 0) {
-      const re2 = /<a href=["'](https?:\/\/[^"']*\/(?:akdrama|akfilm)-[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      const re2 = /<a href=["'](https?:\/\/[^"']*\/(?:akdrama-|akfilm-|series\/)[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
       while ((m = re2.exec(html)) !== null) {
         const url = this._abs(m[1]);
         if (seen[url]) {
@@ -196,23 +196,36 @@ export default class extends Extension {
     return "";
   }
 
+  // Full catalog page: series + films merged (40 items per page), so
+  // "Show all" walks the whole library instead of only the latest episodes.
+  async _catalogPage(p) {
+    const out = [];
+    const seen = {};
+    const srcs = ["/seriestv?page=" + p, "/films?page=" + p];
+    for (let i = 0; i < srcs.length; i++) {
+      const res = await this._safe(() => this._get(srcs[i]));
+      const cards = this._cards(this._html(res || ""));
+      for (let j = 0; j < cards.length; j++) {
+        if (seen[cards[j].url]) {
+          continue;
+        }
+        seen[cards[j].url] = 1;
+        out.push(cards[j]);
+      }
+    }
+    return out;
+  }
+
   async latest(page) {
     const p = page && page > 1 ? page : 1;
-    if (p <= 1) {
-      const html = this._html((await this._safe(() => this._get("/episodestv"))) || "");
-      const cards = this._cards(html);
-      if (cards.length) {
-        return cards;
-      }
-      throw new Error("تعذّر الوصول لموقع Akwam مؤقتًا — أعد المحاولة بعد دقيقة");
-    }
-    const html = this._html((await this._safe(() => this._get("/episodestv?page=" + p))) || "");
-    const cards = this._cards(html);
+    const cards = await this._catalogPage(p);
     if (cards.length) {
       return cards;
     }
-    const h2 = this._html((await this._safe(() => this._get("/?page=" + p))) || "");
-    return this._cards(h2);
+    if (p === 1) {
+      throw new Error("تعذّر الوصول لموقع Akwam مؤقتًا — أعد المحاولة بعد دقيقة");
+    }
+    return [];
   }
 
   async search(kw, page, filter) {
@@ -239,7 +252,7 @@ export default class extends Extension {
           return c.url.indexOf("/akfilm-") >= 0;
         }
         if (sel === "bangumi") {
-          return c.url.indexOf("/akdrama-") >= 0;
+          return c.url.indexOf("/akdrama-") >= 0 || c.url.indexOf("/series/") >= 0;
         }
         if (sel === "anime") {
           return /انمي|انمى|anime/i.test(c.title);
@@ -267,6 +280,64 @@ export default class extends Extension {
     return -1;
   }
 
+  // /series/<slug> page lists every season with its episodes:
+  // <section class="br-series-season"><h3>الموسم N</h3>
+  //   <a class="br-series-detail-card-link" href="...">...<h4>title</h4><span class="br-series-detail-epno">الحلقة 5</span>
+  _seasonGroups(html) {
+    const groups = [];
+    const secRe = /<section[^>]*class=["'][^"']*br-series-season(?![-\w])[^"']*["'][^>]*>([\s\S]*?)<\/section>/gi;
+    let sm;
+    while ((sm = secRe.exec(html)) !== null) {
+      const body = sm[1];
+      const hm = body.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
+      const seasonName = hm ? this._strip(this._decode(hm[1])) : "";
+      const urls = [];
+      const seen = {};
+      const aRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+      let am;
+      while ((am = aRe.exec(body)) !== null) {
+        const attrs = am[1];
+        if (attrs.indexOf("br-series-detail-card-link") < 0) {
+          continue;
+        }
+        const hf = attrs.match(/href=["']([^"']+)["']/i);
+        if (!hf) {
+          continue;
+        }
+        const u = this._abs(hf[1]);
+        if (seen[u]) {
+          continue;
+        }
+        seen[u] = 1;
+        const inner = am[2];
+        let nm = "";
+        const h4 = inner.match(/<h4[^>]*>([\s\S]*?)<\/h4>/i);
+        if (h4) {
+          nm = this._strip(this._decode(h4[1]));
+        }
+        const epm = inner.match(/br-series-detail-epno[^>]*>([\s\S]*?)<\//i);
+        if (epm) {
+          nm = this._strip(this._decode(epm[1]));
+        }
+        if (!nm) {
+          nm = (this._epNumFrom(u) > 0 ? "الحلقة " + this._epNumFrom(u) : u);
+        }
+        urls.push({ name: nm, url: u, _n: this._epNumFrom(u) });
+      }
+      if (urls.length) {
+        urls.sort(function (a, b) {
+          return a._n - b._n;
+        });
+        const clean = [];
+        for (let i = 0; i < urls.length; i++) {
+          clean.push({ name: urls[i].name, url: urls[i].url });
+        }
+        groups.push({ title: seasonName, urls: clean });
+      }
+    }
+    return groups;
+  }
+
   async detail(url) {
     const abs = this._abs(String(url).split(/[?#]/)[0]);
     // Stale favorites/history may point at an old Akwam homepage/domain root.
@@ -291,7 +362,7 @@ export default class extends Extension {
       const tm = pageHtml.match(/<title>([^<]+)<\/title>/i);
       title = tm ? this._strip(this._decode(tm[1])) : "";
     }
-    title = title.replace(/\s*-\s*اكوام.*$/, "").trim();
+    title = title.replace(/\s*-\s*اكوام.*$/, "").replace(/\s*-\s*مشاهدة حلقات.*$/, "").replace(/\s*-\s*مشاهدة.*$/, "").trim();
     const cover = this._meta(pageHtml, "og:image");
     const desc = this._meta(pageHtml, "og:description") || this._meta(pageHtml, "description");
 
@@ -303,6 +374,22 @@ export default class extends Extension {
         desc: desc,
         episodes: [{ title: "", urls: [{ name: title || "مشاهدة مباشرة", url: abs }] }]
       };
+    }
+
+    // Series page (or an episode page's series): show every season + episodes.
+    if (abs.indexOf("/series/") >= 0 || pageHtml.indexOf("br-series-season") >= 0) {
+      let sh = pageHtml;
+      if (pageHtml.indexOf("br-series-season") < 0) {
+        const sUrl = pageHtml.match(/href=["'](https?:\/\/[^"']*\/series\/[^"']+)["']/i);
+        if (sUrl) {
+          sh = this._html((await this._safe(() => this._get(this._abs(sUrl[1])))) || "");
+        }
+      }
+      const groups = this._seasonGroups(sh);
+      if (groups.length) {
+        const st = title.replace(/\s*الحلقة\s*\d+.*$/, "").replace(/\s*-\s*اكوام.*$/, "").trim();
+        return { title: st || title, cover: cover, desc: desc, episodes: groups };
+      }
     }
 
     // Episode page → series page holds the full episode list. Only links of
@@ -539,7 +626,15 @@ export default class extends Extension {
     for (let i = 0; i < embeds.length; i++) {
       const r = await this._safe(() => this._resolveEmbed(embeds[i]));
       if (r && r.url) {
-        return r;
+        // Probe the stream before returning it: if it does not respond, go on
+        // to the next server automatically instead of handing the player a
+        // dead link.
+        if (await this._probe(r.url, r.headers)) {
+          return r;
+        }
+        const om0 = embeds[i].match(/^https?:\/\/([^\/]+)/);
+        dbg.push("dead:" + (om0 ? om0[1] : "srv" + i));
+        continue;
       }
       const om = embeds[i].match(/^https?:\/\/([^\/]+)/);
       dbg.push(om ? om[1] : "srv" + i);
