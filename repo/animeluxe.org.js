@@ -1,6 +1,6 @@
 // ==JiruHubExtension==
 // @name         AnimeLuxe AR
-// @version      v1.4.0
+// @version      v1.5.0
 // @author       OpenWork
 // @lang         ar
 // @license      MIT
@@ -521,22 +521,58 @@ export default class extends Extension {
         const st = payload.streams[0];
         const u = this._siteUrl(String(st.url || "").replace(/\\\//g, "/"));
         if (u) {
-          return {
-            type: u.indexOf(".mp4") >= 0 ? "mp4" : "hls",
-            url: u,
-            headers: { Referer: pageUrl, "User-Agent": this._ua() }
-          };
+          const hd = { Referer: pageUrl, "User-Agent": this._ua() };
+          if (await this._streamOk(u, hd)) {
+            return {
+              type: u.indexOf(".mp4") >= 0 ? "mp4" : "hls",
+              url: u,
+              headers: hd
+            };
+          }
+          continue;
         }
       }
       const fb = payload && payload.fallback && payload.fallback.url ? String(payload.fallback.url).replace(/\\\//g, "/") : "";
       if (fb) {
         const r = await this._safe(() => this._resolveEmbed(fb, pageUrl));
         if (r && r.url) {
-          return r;
+          if (await this._streamOk(r.url, r.headers)) {
+            return r;
+          }
         }
       }
     }
     throw new Error("تعذّر استخراج رابط الفيديو — " + tried.slice(0, 8).join(" | "));
+  }
+
+  async _streamOk(u, headers) {
+    const s = String(u || "");
+    if (s.indexOf("http") !== 0) {
+      return false;
+    }
+    const h = Object.assign({ "User-Agent": this._ua(), Range: "bytes=0-1023" }, headers || {});
+    try {
+      const r = await fetch(s, { headers: h, method: "GET", redirect: "follow" });
+      if (!r || !r.ok) {
+        return false;
+      }
+      const ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
+      if (ct.indexOf("text/html") === 0) {
+        return false;
+      }
+      if (/\.m3u8/i.test(s)) {
+        const t = await r.text();
+        return String(t).indexOf("#EXTM3U") >= 0;
+      }
+      try {
+        if (r.body && r.body.cancel) {
+          await r.body.cancel();
+        }
+      } catch (e) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   async checkUpdate(url) {

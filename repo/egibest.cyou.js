@@ -1,6 +1,6 @@
 // ==JiruHubExtension==
 // @name         Egibest AR
-// @version      v1.3.3
+// @version      v1.4.0
 // @author       OpenWork
 // @lang         ar
 // @license      MIT
@@ -769,10 +769,44 @@ export default class extends Extension {
       }
       const r = await this._resolveHost(embUrl);
       if (r && r.url) {
-        return r;
+        // Probe before returning: skip dead servers, keep going to the next.
+        if (await this._streamOk(r.url, r.headers)) {
+          return r;
+        }
+        continue;
       }
     }
     throw new Error("تعذّر استخراج رابط الفيديو — أعد المحاولة بعد دقيقة");
+  }
+
+  async _streamOk(u, headers) {
+    const s = String(u || "");
+    if (s.indexOf("http") !== 0) {
+      return false;
+    }
+    const h = Object.assign({ "User-Agent": this._ua(), Range: "bytes=0-1023" }, headers || {});
+    try {
+      const r = await fetch(s, { headers: h, method: "GET", redirect: "follow" });
+      if (!r || !r.ok) {
+        return false;
+      }
+      const ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
+      if (ct.indexOf("text/html") === 0) {
+        return false;
+      }
+      if (/\.m3u8/i.test(s)) {
+        const t = await r.text();
+        return String(t).indexOf("#EXTM3U") >= 0;
+      }
+      try {
+        if (r.body && r.body.cancel) {
+          await r.body.cancel();
+        }
+      } catch (e) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   // QuickJS-safe base64 decode (returns ASCII/UTF-8 string)

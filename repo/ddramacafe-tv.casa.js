@@ -1,6 +1,6 @@
 // ==JiruHubExtension==
 // @name         DramaCafe AR
-// @version      v1.1.0
+// @version      v1.2.0
 // @author       OpenWork
 // @lang         ar
 // @license      MIT
@@ -14,7 +14,7 @@
 export default class extends Extension {
   _host() {
     // Domain moved: ddramacafe-tv.casa → ddramacafe-tv.onl (301)
-    return "https://ddramacafe-tv.onl";
+    return "https://dramacafe-tv0.monster";
   }
 
   _abs(path) {
@@ -33,6 +33,36 @@ export default class extends Extension {
       if (Object.prototype.hasOwnProperty.call(src, k)) {
         h[k] = src[k];
       }
+    }
+    // The site rejects requests without a browser UA + Referer (nginx 403).
+    if (!h["User-Agent"]) {
+      h["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    }
+    if (!h["Accept"]) {
+      h["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+    }
+    if (!h["Accept-Language"]) {
+      h["Accept-Language"] = "ar,en;q=0.9";
+    }
+    if (!h["Referer"]) {
+      h["Referer"] = this._host() + "/";
+    }
+    // nginx on this host only serves page requests that look like a browser
+    // navigation: without Sec-Fetch-Mode/Dest it answers 403.
+    if (!h["Sec-Fetch-Mode"]) {
+      h["Sec-Fetch-Mode"] = "navigate";
+    }
+    if (!h["Sec-Fetch-Dest"]) {
+      h["Sec-Fetch-Dest"] = "document";
+    }
+    if (!h["Sec-Fetch-Site"]) {
+      h["Sec-Fetch-Site"] = "same-origin";
+    }
+    if (!h["Sec-Fetch-User"]) {
+      h["Sec-Fetch-User"] = "?1";
+    }
+    if (!h["Upgrade-Insecure-Requests"]) {
+      h["Upgrade-Insecure-Requests"] = "1";
     }
     if (String(urlOrPath).indexOf("http") === 0) {
       h["Miru-Url"] = urlOrPath;
@@ -175,79 +205,65 @@ export default class extends Extension {
     return "series";
   }
 
-  async latest(page) {
-    const p = page || 1;
-    // الصفحة الأولى: الرئيسية (أغنى مصدر ~56 بطاقة) + أحدث الحلقات — دمج بلا تكرار
-    if (p <= 1) {
-      const homeRes = await this._safe(() => this._get("/"));
-      const nvRes = await this._safe(() => this._get("/newvideos.php"));
-      const seen = {};
-      const out = [];
-      const lists = [];
-      if (homeRes) {
-        lists.push(this._cards(this._html(homeRes)));
-      }
-      if (nvRes) {
-        lists.push(this._cards(this._html(nvRes)));
-      }
-      for (let li = 0; li < lists.length; li++) {
-        const cards = this._cleanCards(lists[li]);
-        for (let i = 0; i < cards.length; i++) {
-          if (seen[cards[i].url]) {
-            continue;
-          }
-          seen[cards[i].url] = true;
-          out.push(cards[i]);
-        }
-      }
-      if (out.length === 0) {
-        throw new Error("تعذّر الوصول للموقع مؤقتًا — أعد المحاولة بعد دقيقة");
-      }
-      return out;
+  // Category catalog pages (paginated by &page=N) - the whole library.
+  _catsFor(sel) {
+    if (sel === "movie") {
+      return ["aflam-dramacafe2", "aflam-agnaby", "aflam-araby2"];
     }
-    // صفحات لاحقة: أحدث الحلقات مباشرة
-    const res = await this._safe(() => this._get("/newvideos.php?&page=" + p));
-    if (!res) {
+    if (sel === "anime") {
+      return ["anime-arabic"];
+    }
+    if (sel === "series") {
+      return ["dramacafe-series"];
+    }
+    return ["dramacafe-series", "aflam-dramacafe2", "anime-arabic"];
+  }
+
+  async _catalog(p, sel) {
+    const cats = this._catsFor(sel);
+    const out = [];
+    const seen = {};
+    for (let i = 0; i < cats.length; i++) {
+      const path = "/category.php?cat=" + cats[i] + (p > 1 ? "&page=" + p : "");
+      const res = await this._safe(() => this._get(path));
+      const cards = this._cleanCards(this._cards(this._html(res || "")));
+      for (let j = 0; j < cards.length; j++) {
+        if (seen[cards[j].url]) {
+          continue;
+        }
+        seen[cards[j].url] = 1;
+        out.push(cards[j]);
+      }
+    }
+    return out;
+  }
+
+  async latest(page) {
+    const p = page && page > 1 ? page : 1;
+    const cards = await this._catalog(p, "");
+    if (cards.length) {
+      return cards;
+    }
+    if (p === 1) {
       throw new Error("تعذّر الوصول للموقع مؤقتًا — أعد المحاولة بعد دقيقة");
     }
-    return this._cleanCards(this._cards(this._html(res)));
+    return [];
   }
 
   async search(kw, page, filter) {
     const sel = this._filterSel(filter);
-    // تصفح حسب التصنيف بدون كلمة بحث: أحدث صفحتين ثم فلترة محلية (الأحدث أولًا)
-    if (!kw && sel) {
-      const all = [];
-      const seen = {};
-      const pages = page && page > 1 ? [page] : [1, 2];
-      for (let i = 0; i < pages.length; i++) {
-        let lat = [];
-        try {
-          lat = await this.latest(pages[i]);
-        } catch (e) {
-          lat = [];
-        }
-        for (let j = 0; j < lat.length; j++) {
-          if (seen[lat[j].url]) {
-            continue;
-          }
-          seen[lat[j].url] = true;
-          if (this._cardType(lat[j].title) === sel) {
-            all.push(lat[j]);
-          }
-        }
-      }
-      return all;
+    const p = page && page > 1 ? page : 1;
+    if (!kw) {
+      return await this._catalog(p, sel);
     }
-    // البحث يُرجع كل النتائج دفعة واحدة (بدون ترقيم صفحات)
-    if (page && page > 1) {
+    if (p > 1) {
       return [];
     }
     const res = await this._safe(() =>
       this._get("/search.php?keywords=" + encodeURIComponent(String(kw || "")))
     );
     if (!res) {
-      throw new Error("تعذّر البحث مؤقتًا — أعد المحاولة بعد دقيقة");
+      throw new Error("تعذّر الوصول للموقع مؤقتًا — أعد المحاولة بعد دقيقة");
     }
     const out = this._cleanCards(this._cards(this._html(res)));
     if (!sel) {
@@ -709,7 +725,7 @@ export default class extends Extension {
       if (fm) {
         const u = fm[1];
         const isHls = u.indexOf(".m3u8") >= 0;
-        if (!isHls || (await this._aliveHls(u, { Referer: ref }))) {
+        if ((await this._streamOk(u, { Referer: ref }))) {
           return {
             type: isHls ? "hls" : "mp4",
             url: u,
@@ -728,7 +744,7 @@ export default class extends Extension {
         }
         if (obj && (obj.hls2 || obj.hls4 || obj.hls3)) {
           const u = obj.hls2 || obj.hls4 || obj.hls3;
-          if (await this._aliveHls(u, { Referer: ref })) {
+          if (await this._streamOk(u, { Referer: ref })) {
             return {
               type: "hls",
               url: u,
@@ -746,7 +762,7 @@ export default class extends Extension {
     if (direct) {
       const u = direct[0];
       const isHls = u.indexOf(".m3u8") >= 0;
-      if (!isHls || (await this._aliveHls(u, { Referer: ref }))) {
+      if ((await this._streamOk(u, { Referer: ref }))) {
         return {
           type: isHls ? "hls" : "mp4",
           url: u,
@@ -769,7 +785,7 @@ export default class extends Extension {
           .replace(/&amp;/g, "&")
           .replace(/\\u0026/g, "&")
           .replace(/\\/g, "");
-        if (await this._aliveHls(u, { Referer: "https://ok.ru/" })) {
+        if (await this._streamOk(u, { Referer: "https://ok.ru/" })) {
           return {
             type: "hls",
             url: u,
@@ -805,7 +821,7 @@ export default class extends Extension {
     if (fileM) {
       const u = fileM[1];
       const isHls = u.indexOf(".m3u8") >= 0;
-      if (!isHls || (await this._aliveHls(u, { Referer: ref }))) {
+      if ((await this._streamOk(u, { Referer: ref }))) {
         return {
           type: isHls ? "hls" : "mp4",
           url: u,
@@ -882,6 +898,39 @@ export default class extends Extension {
   }
 
   // Verify an HLS master is actually alive (dead files on old episodes spin forever).
+  async _streamOk(u, headers) {
+    const s = String(u || "");
+    if (s.indexOf("http") !== 0) {
+      return false;
+    }
+    const h = Object.assign({ Range: "bytes=0-1023" }, headers || {});
+    if (!h["User-Agent"]) {
+      h["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    }
+    try {
+      const r = await fetch(s, { headers: h, method: "GET", redirect: "follow" });
+      if (!r || !r.ok) {
+        return false;
+      }
+      const ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
+      if (ct.indexOf("text/html") === 0) {
+        return false;
+      }
+      if (/\.m3u8/i.test(s)) {
+        const tx = await r.text();
+        return String(tx).indexOf("#EXTM3U") >= 0;
+      }
+      try {
+        if (r.body && r.body.cancel) {
+          await r.body.cancel();
+        }
+      } catch (e) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   async _aliveHls(url, headers) {
     const hdrs = headers || this._playHeaders(url, "");
     const r = await this._safe(() => this._get(url, hdrs));
@@ -908,6 +957,25 @@ export default class extends Extension {
     return "";
   }
 
+  // Ordered list of embed URLs from play.php (hint server first).
+  _serversFromHtml(html, hint) {
+    const re = /data-embed-url="([^"]+)"[^>]*>[\s\S]*?<strong>([^<]+)<\/strong>/g;
+    const first = [];
+    const rest = [];
+    const lower = String(hint || "").toLowerCase();
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const u = m[1];
+      const n = this._decode(m[2]).trim().toLowerCase();
+      if (lower && (n.indexOf(lower) >= 0 || lower.indexOf(n.replace(/[^a-z0-9.]/g, "")) >= 0)) {
+        first.push(u);
+      } else {
+        rest.push(u);
+      }
+    }
+    return first.concat(rest);
+  }
+
   async watch(url) {
     const raw = String(url);
     let hint = "";
@@ -922,25 +990,27 @@ export default class extends Extension {
     }
     cleanUrl = cleanUrl.replace(/\?$/, "");
 
-    // If ?srv= given → fetch play.php and get that server's embed URL directly
-    let directEmbed = "";
-    if (hint) {
-      const vid = (String(cleanUrl).match(/vid=([A-Za-z0-9]+)/) || [])[1] || "";
-      if (vid) {
-        const pRes = await this._safe(() => this._get("/play.php?vid=" + vid));
-        if (pRes) {
-          directEmbed = this._embedForServer(this._html(pRes), hint);
+    // Every server the site offers lives on play.php: walk them in order
+    // (?srv= hint first) and return the first one that actually streams.
+    const vidM = String(cleanUrl).match(/vid=([A-Za-z0-9]+)/);
+    const vid0 = vidM ? vidM[1] : "";
+    if (vid0) {
+      const pRes = await this._safe(() => this._get("/play.php?vid=" + vid0));
+      if (pRes) {
+        const srvList = this._serversFromHtml(this._html(pRes), hint);
+        const seenEmb = {};
+        for (let i = 0; i < srvList.length; i++) {
+          const eu = srvList[i];
+          if (seenEmb[eu]) {
+            continue;
+          }
+          seenEmb[eu] = 1;
+          const r = await this._safe(() => this._resolveHost(eu));
+          if (r && r.url && (await this._streamOk(r.url, r.headers))) {
+            return r;
+          }
         }
       }
-    }
-
-    if (directEmbed) {
-      // Resolve that specific embed host
-      const r = await this._safe(() => this._resolveHost(directEmbed));
-      if (r) {
-        return r;
-      }
-      // fall through to default if that server fails
     }
 
     // 1) صفحة التشغيل → iframe embed.php
@@ -955,7 +1025,8 @@ export default class extends Extension {
     emb = this._abs(emb);
 
     // 2) embed.php → iframe المضيف الخارجي (1vid.xyz أو غيره)
-    const e = await this._safe(() => this._get(emb));
+    //    embed.php only answers when the Referer is the watch page itself.
+    const e = await this._safe(() => this._get(emb, { Referer: cleanUrl }));
     if (!e) {
       throw new Error("تعذّر فتح صفحة التضمين");
     }
@@ -973,7 +1044,7 @@ export default class extends Extension {
       if (direct) {
         const u = direct[0];
         const isHls = u.indexOf(".m3u8") >= 0;
-        if (!isHls || (await this._aliveHls(u))) {
+        if ((await this._streamOk(u))) {
           return {
             type: isHls ? "hls" : "mp4",
             url: u,
@@ -988,7 +1059,7 @@ export default class extends Extension {
         if (fm && fm[1].indexOf("http") === 0) {
           const u = fm[1];
           const isHls = u.indexOf(".m3u8") >= 0;
-          if (!isHls || (await this._aliveHls(u))) {
+          if ((await this._streamOk(u))) {
             return {
               type: isHls ? "hls" : "mp4",
               url: u,
@@ -1007,7 +1078,7 @@ export default class extends Extension {
     if (direct2) {
       const u = direct2[0];
       const isHls = u.indexOf(".m3u8") >= 0;
-      if (!isHls || (await this._aliveHls(u))) {
+      if ((await this._streamOk(u))) {
         return {
           type: isHls ? "hls" : "mp4",
           url: u,
@@ -1021,7 +1092,7 @@ export default class extends Extension {
       if (fm2 && fm2[1].indexOf("http") === 0) {
         const u2 = fm2[1];
         const isHls2 = u2.indexOf(".m3u8") >= 0;
-        if (!isHls2 || (await this._aliveHls(u2))) {
+        if ((await this._streamOk(u2))) {
           return {
             type: isHls2 ? "hls" : "mp4",
             url: u2,

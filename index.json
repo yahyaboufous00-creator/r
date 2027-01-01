@@ -23,7 +23,7 @@
     "package": "animeluxe.org",
     "type": "bangumi",
     "url": "animeluxe.org.js",
-    "version": "v1.4.0",
+    "version": "v1.5.0",
     "webSite": "https://vip.animeluxe.org",
     "nsfw": "false"
   },
@@ -37,7 +37,7 @@
     "package": "as1tv.com",
     "type": "bangumi",
     "url": "as1tv.com.js",
-    "version": "v1.2.0",
+    "version": "v1.3.0",
     "webSite": "https://astvdrama.net",
     "nsfw": "false"
   },
@@ -51,7 +51,7 @@
     "package": "ddramacafe-tv.casa",
     "type": "bangumi",
     "url": "ddramacafe-tv.casa.js",
-    "version": "v1.1.0",
+    "version": "v1.2.0",
     "webSite": "https://ddramacafe-tv.onl",
     "nsfw": "false"
   },
@@ -65,7 +65,7 @@
     "package": "egibest.cyou",
     "type": "bangumi",
     "url": "egibest.cyou.js",
-    "version": "v1.3.3",
+    "version": "v1.4.0",
     "webSite": "https://egybesttv.net",
     "nsfw": "false"
   },
@@ -79,7 +79,7 @@
     "package": "larozaa.casa",
     "type": "bangumi",
     "url": "larozaa.casa.js",
-    "version": "v1.0.5",
+    "version": "v1.1.0",
     "webSite": "https://laroza0.lat",
     "nsfw": "false"
   },
@@ -107,7 +107,7 @@
     "package": "otakuarab.com",
     "type": "bangumi",
     "url": "otakuarab.com.js",
-    "version": "v1.1.8",
+    "version": "v1.2.0",
     "webSite": "https://otakuarab.com",
     "nsfw": "false"
   },
@@ -121,7 +121,7 @@
     "package": "ristoanime.me",
     "type": "bangumi",
     "url": "ristoanime.me.js",
-    "version": "v1.1.0",
+    "version": "v1.2.0",
     "webSite": "https://ristoanime.cc",
     "nsfw": "false"
   },
@@ -135,7 +135,7 @@
     "package": "witanime.site",
     "type": "bangumi",
     "url": "witanime.site.js",
-    "version": "v2.3.0",
+    "version": "v2.4.0",
     "webSite": "https://witanime.site",
     "nsfw": "false"
   },

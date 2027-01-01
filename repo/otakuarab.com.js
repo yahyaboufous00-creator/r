@@ -1,6 +1,6 @@
 // ==JiruHubExtension==
 // @name         OtakuArab AR
-// @version      v1.1.8
+// @version      v1.2.0
 // @author       OpenWork
 // @lang         ar
 // @license      MIT
@@ -263,7 +263,7 @@ export default class extends Extension {
   async latest(page) {
     const items = [];
     const p = Math.max(1, parseInt(page, 10) || 1);
-    if (p > 1) return items;
+    if (p > 1) return await this._browsePage(p, 30);
     const ef = await this._doc2("/feeds/latestEpisodes");
     if (ef && ef.items && ef.items.arrayValue && ef.items.arrayValue.values) {
       for (const it of ef.items.arrayValue.values) {
@@ -349,11 +349,32 @@ export default class extends Extension {
       .trim();
   }
 
+  // Whole library: the Firestore catalogue holds every anime on the site.
+  async _browsePage(page, per) {
+    const p = Math.max(1, parseInt(page, 10) || 1);
+    const docs = await this._catalogue();
+    const start = (p - 1) * per;
+    const slice = docs.slice(start, start + per);
+    const out = [];
+    for (const f of slice) {
+      const id = this._animeId(f);
+      if (!id) continue;
+      out.push({
+        url: this._host() + "/anime/" + id,
+        title: this._animeTitle(f),
+        cover: this._animeCover(f)
+      });
+    }
+    return out;
+  }
+
   async search(query, page, filters) {
     const q = String(query || "").trim();
     const out = [];
-    if (!q) return out;
     const p = page || 1;
+    if (!q) {
+      return await this._browsePage(p, 30);
+    }
     const per = 20;
     const docs = await this._catalogue();
     const needle = this._norm(q);
@@ -580,17 +601,47 @@ export default class extends Extension {
     const errors = [];
     if (target.OKLink) {
       const ok = await this._safe(() => this._resolveOkru(target.OKLink));
-      if (ok) return ok;
+      if (ok && (await this._streamOk(ok.url, ok.headers))) return ok;
       errors.push("ok.ru:fail");
     }
     if (target.FRLink) {
       const mp = await this._safe(() => this._resolveMp4upload(target.FRLink));
-      if (mp) return mp;
+      if (mp && (await this._streamOk(mp.url, mp.headers))) return mp;
       errors.push("mp4upload:fail");
     }
     if (target.MALink) errors.push("mega:skip");
     if (target.GDLink) errors.push("gdrive:skip");
     throw new Error("تعذّر استخراج رابط الفيديو — " + errors.join(" | "));
+  }
+
+  async _streamOk(u, headers) {
+    const s = String(u || "");
+    if (s.indexOf("http") !== 0) {
+      return false;
+    }
+    const h = Object.assign({ Range: "bytes=0-1023" }, headers || {});
+    try {
+      const r = await fetch(s, { headers: h, method: "GET", redirect: "follow" });
+      if (!r || !r.ok) {
+        return false;
+      }
+      const ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
+      if (ct.indexOf("text/html") === 0) {
+        return false;
+      }
+      if (/\.m3u8/i.test(s)) {
+        const t = await r.text();
+        return String(t).indexOf("#EXTM3U") >= 0;
+      }
+      try {
+        if (r.body && r.body.cancel) {
+          await r.body.cancel();
+        }
+      } catch (e) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   async checkUpdate(url) {

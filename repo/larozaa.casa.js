@@ -1,6 +1,6 @@
 // ==JiruHubExtension==
 // @name         Laroza AR
-// @version      v1.0.5
+// @version      v1.1.0
 // @author       OpenWork
 // @lang         ar
 // @license      MIT
@@ -99,6 +99,36 @@ export default class extends Extension {
     return this._html(r).indexOf("#EXTM3U") >= 0;
   }
 
+  async _streamOk(u, headers) {
+    const s = String(u || "");
+    if (s.indexOf("http") !== 0) {
+      return false;
+    }
+    const h = Object.assign({ "User-Agent": this._ua(), Range: "bytes=0-1023" }, headers || {});
+    try {
+      const r = await fetch(s, { headers: h, method: "GET", redirect: "follow" });
+      if (!r || !r.ok) {
+        return false;
+      }
+      const ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
+      if (ct.indexOf("text/html") === 0) {
+        return false;
+      }
+      if (/\.m3u8/i.test(s)) {
+        const t = await r.text();
+        return String(t).indexOf("#EXTM3U") >= 0;
+      }
+      try {
+        if (r.body && r.body.cancel) {
+          await r.body.cancel();
+        }
+      } catch (e) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   _cards(html) {
     const out = [];
     const seen = {};
@@ -179,42 +209,61 @@ export default class extends Extension {
     return "series";
   }
 
+  // Category catalog pages. Each category is paginated (&page=N) and holds the
+  // whole archive of the site (arabic series has 800+ pages), so browsing the
+  // merged categories walks the full library instead of only newest episodes.
+  _catsFor(sel) {
+    if (sel === "movie") {
+      return ["all_movies_13"];
+    }
+    if (sel === "anime") {
+      return ["6-anime-series"];
+    }
+    if (sel === "series") {
+      return ["arabic-series46", "english-series10", "11indian-series", "6-asya", "6-anime-series"];
+    }
+    return ["arabic-series46", "english-series10", "11indian-series", "6-asya", "6-anime-series", "all_movies_13"];
+  }
+
+  async _catalog(p, sel) {
+    const cats = this._catsFor(sel);
+    const out = [];
+    const seen = {};
+    for (let i = 0; i < cats.length; i++) {
+      const path = "/category.php?cat=" + cats[i] + (p > 1 ? "&page=" + p : "");
+      const res = await this._safe(() => this._get(path));
+      const cards = this._cleanCards(this._cards(this._html(res || "")));
+      for (let j = 0; j < cards.length; j++) {
+        if (seen[cards[j].url]) {
+          continue;
+        }
+        seen[cards[j].url] = 1;
+        out.push(cards[j]);
+      }
+    }
+    return out;
+  }
+
   async latest(page) {
-    const p = page && page > 1 ? "?page=" + page : "";
-    const res = await this._safe(() => this._get("/newvideos1.php" + p));
-    if (!res) {
+    const p = page && page > 1 ? page : 1;
+    const cards = await this._catalog(p, "");
+    if (cards.length) {
+      return cards;
+    }
+    if (p === 1) {
       throw new Error("تعذّر الوصول للموقع مؤقتًا — أعد المحاولة بعد دقيقة");
     }
-    return this._cleanCards(this._cards(this._html(res)));
+    return [];
   }
 
   async search(kw, page, filter) {
     const sel = this._filterSel(filter);
-    // تصفح حسب التصنيف بدون كلمة بحث: أحدث صفحتين ثم فلترة محلية (الأحدث أولًا)
-    if (!kw && sel) {
-      const all = [];
-      const seen = {};
-      const pages = page && page > 1 ? [page] : [1, 2];
-      for (let i = 0; i < pages.length; i++) {
-        let lat = [];
-        try {
-          lat = await this.latest(pages[i]);
-        } catch (e) {
-          lat = [];
-        }
-        for (let j = 0; j < lat.length; j++) {
-          if (seen[lat[j].url]) {
-            continue;
-          }
-          seen[lat[j].url] = true;
-          if (this._cardType(lat[j].title) === sel) {
-            all.push(lat[j]);
-          }
-        }
-      }
-      return all;
+    const p = page && page > 1 ? page : 1;
+    // بدون كلمة بحث: تصفح كتالوج الأقسام الكامل (كل المكتبة مرقّمة)
+    if (!kw) {
+      return await this._catalog(p, sel);
     }
-    if (page && page > 1) {
+    if (p > 1) {
       return [];
     }
     const res = await this._safe(() =>
@@ -694,7 +743,7 @@ export default class extends Extension {
       const u = direct[0];
       const isHls = u.indexOf(".m3u8") >= 0;
       const hlsOk = { Referer: embOrigin + "/", "User-Agent": this._ua() };
-      if (!isHls || (await this._aliveHls(u, hlsOk))) {
+      if (await this._streamOk(u, hlsOk)) {
         return {
           type: isHls ? "hls" : "mp4",
           url: u,
@@ -710,7 +759,7 @@ export default class extends Extension {
         const u = fm[1];
         const isHls = u.indexOf(".m3u8") >= 0;
         const hlsOk = { Referer: embOrigin + "/", "User-Agent": this._ua() };
-        if (!isHls || (await this._aliveHls(u, hlsOk))) {
+        if (await this._streamOk(u, hlsOk)) {
           return {
             type: isHls ? "hls" : "mp4",
             url: u,

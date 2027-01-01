@@ -1,6 +1,6 @@
 // ==JiruHubExtension==
 // @name         Witanime AR
-// @version      v2.3.0
+// @version      v2.4.0
 // @author       OpenWork
 // @lang         ar
 // @license      MIT
@@ -31,7 +31,9 @@ export default class extends Extension {
   }
 
   _ua() {
-    return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    // IMPORTANT: the host blocks every request that sends the full Chrome UA
+    // (it answers 403). Only this short UA is allowed through. Verified live.
+    return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0";
   }
 
   _clientHints(h) {
@@ -262,43 +264,62 @@ export default class extends Extension {
     };
   }
 
-  async latest(page) {
-    const p = page && page > 0 ? page : 1;
-    if (p === 1) {
-      const res = await this._safe(() => this._get("/"));
-      const home = this._html(res);
-      const section = this._sliceSection(home, "أحدث الحلقات");
-      const latestCards = this._parseCards(section);
-      const homeCards = this._parseCards(home);
-      const cards = latestCards.concat(homeCards);
-      const out = [];
-      const seen = {};
-      for (let i = 0; i < cards.length; i++) {
-        const c = cards[i];
-        const wm = c.href.match(/\/watch\/(?:movie\/)?([a-z0-9\-]+)(?:\/(\d+))?/);
-        if (!wm || seen[c.href]) {
+  // The site guards /browse and /movies behind a UA check: only the short
+  // Chrome UA below passes (full UA / mobile UA get 403). Verified live.
+  _catHeaders() {
+    return {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0",
+      Accept: "text/html,application/xhtml+xml",
+      "Accept-Language": "ar,en;q=0.9"
+    };
+  }
+
+  // Full library: /browse/page/N (anime series catalog) + /movies/page/N
+  // merged, 18 + 18 per page, paginated to the end of the site.
+  async _catalog(p, sel) {
+    const out = [];
+    const seen = {};
+    const suffix = p > 1 ? "/page/" + p : "";
+    const bases = [];
+    if (sel === "movie") {
+      bases.push("/movies");
+    } else if (sel === "bangumi") {
+      bases.push("/browse");
+    } else {
+      bases.push("/browse");
+      bases.push("/movies");
+    }
+    for (let i = 0; i < bases.length; i++) {
+      const res = await this._safe(() => this._get(bases[i] + suffix, this._catHeaders()));
+      const cards = this._cleanCards(this._parseCards(this._html(res || "")));
+      for (let j = 0; j < cards.length; j++) {
+        if (seen[cards[j].url]) {
           continue;
         }
-        seen[c.href] = true;
-        const detail = c.href.indexOf("/movie/") >= 0 ? "/movie/" + wm[1] : "/anime/" + wm[1];
-        const ep = wm[2] ? "الحلقة " + wm[2] : "";
-        out.push({ title: c.title + (ep ? " — " + ep : ""), url: detail, cover: c.img || "" });
+        seen[cards[j].url] = 1;
+        out.push(cards[j]);
       }
-      if (out.length === 0) {
-        throw new Error("تعذّر الوصول لموقع Witanime مؤقتًا — أعد المحاولة بعد دقيقة");
-      }
-      return out;
     }
-    const res = await this._safe(() => this._get("/browse?page=" + p));
-    const cards = this._cleanCards(this._parseCards(this._html(res)));
-    return cards;
+    return out;
+  }
+
+  async latest(page) {
+    const p = page && page > 0 ? page : 1;
+    const cards = await this._catalog(p, "");
+    if (cards.length) {
+      return cards;
+    }
+    if (p === 1) {
+      throw new Error("????? ?????? ????? Witanime ?????? ? ??? ???????? ??? ?????");
+    }
+    return [];
   }
 
   async search(kw, page, filter) {
     const sel = this._filterSel(filter);
     const p = page && page > 1 ? page : 1;
     if (!kw) {
-      return this._filterByType(await this.latest(p), sel);
+      return await this._catalog(p, sel);
     }
     const path = "/search?q=" + encodeURIComponent(kw) + (p > 1 ? "&page=" + p : "");
     const res = await this._safe(() => this._get(path));
@@ -454,6 +475,38 @@ export default class extends Extension {
     return m ? m[1] : "";
   }
 
+  // Check a stream link before returning it: if the server is dead the player
+  // should get the next server instead.
+  async _alive(u, headers) {
+    const s = String(u || "");
+    if (s.indexOf("http") !== 0) {
+      return false;
+    }
+    const h = Object.assign({ "User-Agent": this._ua(), Range: "bytes=0-1023" }, headers || {});
+    try {
+      const r = await fetch(s, { headers: h, method: "GET", redirect: "follow" });
+      if (!r || !r.ok) {
+        return false;
+      }
+      const ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
+      if (ct.indexOf("text/html") === 0) {
+        return false;
+      }
+      if (/\\.m3u8/i.test(s)) {
+        const t = await r.text();
+        return String(t).indexOf("#EXTM3U") >= 0;
+      }
+      try {
+        if (r.body && r.body.cancel) {
+          await r.body.cancel();
+        }
+      } catch (e) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   async watch(url) {
     let path = String(url).split(/[?#]/)[0];
     if (path.indexOf("/watch/") < 0) {
@@ -528,21 +581,29 @@ export default class extends Extension {
       const fm = gateHtml.match(/(https?:[^"'\\\s]+\.(?:m3u8|mp4)(?:\?[^"'\\\s]*)?)/);
       if (fm) {
         const u = fm[1].replace(/\\\//g, "/");
-        return {
-          type: u.indexOf(".m3u8") >= 0 ? "hls" : "mp4",
-          url: u,
-          headers: { Referer: this._host() + "/", "User-Agent": this._ua() }
-        };
+        const hd = { Referer: this._host() + "/", "User-Agent": this._ua() };
+        if (await this._alive(u, hd)) {
+          return {
+            type: u.indexOf(".m3u8") >= 0 ? "hls" : "mp4",
+            url: u,
+            headers: hd
+          };
+        }
+        continue;
       }
       const gj = this._json(gateRes);
       const gu = gj && (gj.url || gj.src || gj.file || "");
       if (gu && String(gu).indexOf("http") === 0) {
         const u = String(gu);
-        return {
-          type: u.indexOf(".m3u8") >= 0 ? "hls" : "mp4",
-          url: u,
-          headers: { Referer: this._host() + "/", "User-Agent": this._ua() }
-        };
+        const hd2 = { Referer: this._host() + "/", "User-Agent": this._ua() };
+        if (await this._alive(u, hd2)) {
+          return {
+            type: u.indexOf(".m3u8") >= 0 ? "hls" : "mp4",
+            url: u,
+            headers: hd2
+          };
+        }
+        continue;
       }
     }
     throw new Error(

@@ -1,6 +1,6 @@
 // ==JiruHubExtension==
 // @name         RistoAnime AR
-// @version      v1.1.0
+// @version      v1.2.0
 // @author       OpenWork
 // @lang         ar
 // @license      MIT
@@ -227,26 +227,19 @@ export default class extends Extension {
 
   async latest(page) {
     const p = Math.max(1, parseInt(page, 10) || 1);
-    const url = p > 1 ? this._host() + "/page/" + p + "/" : this._host() + "/";
+    // Full library: WordPress search with an empty query returns every series
+    // in the site, paginated (20 per page). /page/N/ always serves the home
+    // page on this theme, so it cannot be used for browsing.
+    const url = this._host() + "/?s=" + (p > 1 ? "&paged=" + p : "");
     const r = await this._safe(() => this._get(url, { Referer: this._host() + "/" }));
     const html = this._html(r);
     if (!html || html.length < 5000) {
       throw new Error("تعذّر الوصول للموقع مؤقتًا — أعد المحاولة بعد دقيقة");
     }
-    const out = [];
-    const seen = {};
-    const add = function (arr) {
-      for (let i = 0; i < arr.length; i++) {
-        const it = arr[i];
-        if (!it.url || seen[it.url]) {
-          continue;
-        }
-        seen[it.url] = 1;
-        out.push(it);
-      }
-    };
-    add(this._cards(html, "SlideItem"));
-    add(this._cards(html, "MovieItem"));
+    let out = this._cards(html, "MovieItem");
+    if (out.length === 0) {
+      out = this._cards(html, "SlideItem");
+    }
     return out;
   }
 
@@ -598,10 +591,45 @@ export default class extends Extension {
       tried.push(om ? om[1] : "srv" + i);
       const r = await this._safe(() => this._resolveHost(embeds[i]));
       if (r && r.url) {
-        return r;
+        // Only return a link that actually answers; otherwise try next server.
+        if (await this._streamOk(r.url, r.headers)) {
+          return r;
+        }
+        tried.push("dead");
+        continue;
       }
     }
     throw new Error("تعذّر استخراج رابط الفيديو — " + tried.slice(0, 8).join(" | "));
+  }
+
+  async _streamOk(u, headers) {
+    const s = String(u || "");
+    if (s.indexOf("http") !== 0) {
+      return false;
+    }
+    const h = Object.assign({ "User-Agent": this._ua(), Range: "bytes=0-1023" }, headers || {});
+    try {
+      const r = await fetch(s, { headers: h, method: "GET", redirect: "follow" });
+      if (!r || !r.ok) {
+        return false;
+      }
+      const ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
+      if (ct.indexOf("text/html") === 0) {
+        return false;
+      }
+      if (/\.m3u8/i.test(s)) {
+        const t = await r.text();
+        return String(t).indexOf("#EXTM3U") >= 0;
+      }
+      try {
+        if (r.body && r.body.cancel) {
+          await r.body.cancel();
+        }
+      } catch (e) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   async checkUpdate(url) {

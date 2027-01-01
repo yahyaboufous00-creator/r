@@ -1,6 +1,6 @@
 // ==JiruHubExtension==
 // @name         Asia TV Drama AR
-// @version      v1.2.0
+// @version      v1.3.0
 // @author       OpenWork
 // @lang         ar
 // @license      MIT
@@ -181,6 +181,36 @@ export default class extends Extension {
       return u || "/";
     } catch (e) {
       return p;
+    }
+  }
+
+  async _streamOk(u, headers) {
+    const s = String(u || "");
+    if (s.indexOf("http") !== 0) {
+      return false;
+    }
+    const h = Object.assign({ "User-Agent": this._ua(), Range: "bytes=0-1023" }, headers || {});
+    try {
+      const r = await fetch(s, { headers: h, method: "GET", redirect: "follow" });
+      if (!r || !r.ok) {
+        return false;
+      }
+      const ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
+      if (ct.indexOf("text/html") === 0) {
+        return false;
+      }
+      if (/\.m3u8/i.test(s)) {
+        const t = await r.text();
+        return String(t).indexOf("#EXTM3U") >= 0;
+      }
+      try {
+        if (r.body && r.body.cancel) {
+          await r.body.cancel();
+        }
+      } catch (e) {}
+      return true;
+    } catch (e) {
+      return false;
     }
   }
 
@@ -386,8 +416,11 @@ export default class extends Extension {
   }
 
   async latest(page) {
-    const p = this._pagePath("/home/", page);
-    const res = await this._safe(() => this._get(p));
+    const p = page && page > 1 ? page : 1;
+    // Whole library, paginated by WordPress: /?s=&paged=N walks every drama
+    // (~87 pages). The /home/ list is fixed and never changes page.
+    const path = p > 1 ? "/?s=&paged=" + p : "/?s=";
+    const res = await this._safe(() => this._get(path));
     if (!res) {
       throw new Error("تعذّر الوصول للموقع مؤقتًا — أعد المحاولة بعد دقيقة");
     }
@@ -1043,29 +1076,22 @@ export default class extends Extension {
       tried[abs] = true;
       const resolved = await this._safe(() => this._resolveEmbed(abs, sname));
       if (resolved && resolved.url) {
-        // Return single stream object (not array — JiruHub Map API)
-        return {
-          type: resolved.type,
-          url: resolved.url,
-          headers: resolved.headers,
-        };
+        // Probe the stream first: a dead server must not stop playback —
+        // move on to the next server until one actually responds.
+        if (await this._streamOk(resolved.url, resolved.headers)) {
+          // Return single stream object (not array — JiruHub Map API)
+          return {
+            type: resolved.type,
+            url: resolved.url,
+            headers: resolved.headers,
+          };
+        }
+        continue;
       }
     }
 
-    // last resort: first raw embed URL (WebView may still play some)
-    for (let i = 0; i < limit; i++) {
-      const sname = names[i];
-      const src = this._iframeSrc(data.servers[sname]);
-      if (src) {
-        const abs = src.indexOf("//") === 0 ? "https:" + src : src;
-        return {
-          type: "hls",
-          url: abs,
-          headers: { Referer: this._host() + "/", "User-Agent": this._ua() },
-        };
-      }
-    }
-
-    throw new Error("تعذّر استخراج رابط التشغيل من السيرفرات");
+    // No server produced a playable stream (an embed HTML page cannot be played
+    // by the native player, so never return one).
+    throw new Error("تعذّر استخراج رابط التشغيل — جارٍ تجربة سيرفرات أخرى، أعد المحاولة");
   }
 }
